@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Logo concept: an abstract car silhouette on the left dissolving into soundwave bars on the right -
+  the car's roofline and rear flow directly into the waveform, so the two read as one continuous shape
+  rather than two separate icons side by side.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+
+    <!-- Scaled/recentred so the composition sits inside the adaptive-icon safe zone. -->
+    <group
+        android:pivotX="56.5" android:pivotY="62.5"
+        android:scaleX="0.72" android:scaleY="0.72"
+        android:translateX="-2.5" android:translateY="-8.5">
+
+    <!-- Car body: low wedge nose, short cabin, tail blends directly into the first wave bar -->
+    <path android:fillColor="#4FD1C5"
+        android:pathData="
+            M12,76
+            C12,70 16,68 22,67
+            C27,58 34,51 44,49
+            C52,47.5 58,47.5 64,49.5
+            C69,51.3 71,56 72,62
+            L72,69
+            C72,73 69,76 65,76
+            Z" />
+
+    <!-- Wheels -->
+    <path android:fillColor="#10243A"
+        android:pathData="M33,76 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+    <path android:fillColor="#10243A"
+        android:pathData="M63,76 m-8,0 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0" />
+    <path android:fillColor="#4FD1C5"
+        android:pathData="M33,76 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+    <path android:fillColor="#4FD1C5"
+        android:pathData="M63,76 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+
+    <!-- Soundwave bars, rising out of the tail of the car, alternating accent colours -->
+    <path android:fillColor="#4FD1C5" android:pathData="M70,58 h5 a2.5,2.5 0 0 1 2.5,2.5 V65 a2.5,2.5 0 0 1 -2.5,2.5 h-5 Z" />
+    <path android:fillColor="#F6AD55" android:pathData="M79,47 h5 a2.5,2.5 0 0 1 2.5,2.5 V76 a2.5,2.5 0 0 1 -2.5,2.5 h-5 Z" />
+    <path android:fillColor="#4FD1C5" android:pathData="M88,36 h5 a2.5,2.5 0 0 1 2.5,2.5 V87 a2.5,2.5 0 0 1 -2.5,2.5 h-5 Z" />
+    <path android:fillColor="#F6AD55" android:pathData="M97,50 h4 a2,2 0 0 1 2,2 V73 a2,2 0 0 1 -2,2 h-4 Z" />
+    </group>
+</vector>

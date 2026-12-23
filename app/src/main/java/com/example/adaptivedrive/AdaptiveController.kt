@@ -1,0 +1,461 @@
+package com.example.adaptivedrive
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.SystemClock
+import android.util.Log
+import com.example.adaptivedrive.audio.AdaptiveAudioEngine
+import com.example.adaptivedrive.audio.Quantize
+import com.example.adaptivedrive.data.SensorTelemetryProvider
+import com.example.adaptivedrive.data.SettingsStore
+import com.example.adaptivedrive.data.SoundtrackRepository
+import com.example.adaptivedrive.domain.DrivingState
+import com.example.adaptivedrive.domain.DrivingStateAnalyzer
+import com.example.adaptivedrive.domain.Genres
+import com.example.adaptivedrive.domain.KeyDirector
+import com.example.adaptivedrive.domain.MixRules
+import com.example.adaptivedrive.domain.MusicKey
+import com.example.adaptivedrive.domain.Section
+import com.example.adaptivedrive.domain.SongArc
+import com.example.adaptivedrive.domain.SoundProfile
+import com.example.adaptivedrive.domain.SpeedLayers
+import com.example.adaptivedrive.domain.StemSlot
+import com.example.adaptivedrive.domain.Telemetry
+import com.example.adaptivedrive.domain.TempoPlanner
+import com.example.adaptivedrive.domain.TurnFilterEnvelope
+import com.example.adaptivedrive.domain.VariantPlanner
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Phone-side "drive simulator" input; replaces the real sensors while [enabled]. */
+data class SimulatorState(
+    val enabled: Boolean = false,
+    val speedKmh: Float = 0f,
+    val longG: Float = 0f,
+    val latG: Float = 0f,
+    /** Oscillates speed 0-24 km/h with brake/accelerate cycles to emulate heavy traffic. */
+    val trafficPattern: Boolean = false
+) {
+    fun toTelemetry(nowMs: Long): Telemetry {
+        if (trafficPattern) {
+            val w = 2.0 * PI / 14.0
+            val t = nowMs / 1000.0
+            val v = 12.0 + 12.0 * sin(w * t)
+            val g = 12.0 * w * cos(w * t) / 3.6 / 9.81
+            return Telemetry(v.toFloat(), true, g.toFloat(), 0.02f, 0.1f)
+        }
+        val dyn = sqrt(longG * longG + latG * latG)
+        return Telemetry(speedKmh, true, longG, latG, dyn)
+    }
+}
+
+data class AdaptiveUiState(
+    val isPlaying: Boolean = false,
+    /** On: key changes automatically (steady 2-3 min / speed-limit change / corners). Off: key is locked. */
+    val autoAdapt: Boolean = true,
+    val key: MusicKey = MusicKey.A_MINOR,
+    val keyReason: String? = null,
+    val bpm: Float = 120f,
+    val section: Section = Section.BUILD,
+    val drivingState: DrivingState = DrivingState.PARKED,
+    val intensity: Float = 0f,
+    val speedKmh: Float = 0f,
+    val steadySecs: Int = 0,
+    val levels: Map<StemSlot, Float> = emptyMap(),
+    val locationGranted: Boolean = false,
+    val gpsLocked: Boolean = false,
+    val sensorOnly: Boolean = false,
+    val simulatorActive: Boolean = false,
+    // ---- genre + Pro Settings ----
+    val genre: SoundProfile = Genres.DEFAULT,
+    val availableGenres: List<SoundProfile> = Genres.ALL,
+    val bpmLockEnabled: Boolean = false,
+    val bpmLockValue: Float = Genres.DEFAULT.baseBpm,
+    /** True once the active genre's buildup has been customised away from its shipped default. */
+    val layersCustomised: Boolean = false,
+    /** True while a Pro Settings slider edit is only previewed in memory, not yet saved. */
+    val hasUnsavedLayerEdits: Boolean = false,
+    val note: String? = null
+)
+
+/**
+ * Orchestrates telemetry -> analyzer -> {mix rules, tempo, key director, variant planner} -> engine at 20 Hz.
+ * Singleton shared by the foreground media service, the phone UI and Android Auto custom actions.
+ */
+@Singleton
+class AdaptiveController @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val sensors: SensorTelemetryProvider,
+    private val engine: AdaptiveAudioEngine,
+    private val soundtrack: SoundtrackRepository,
+    private val settings: SettingsStore
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val analyzer = DrivingStateAnalyzer()
+    private val keyDirector = KeyDirector()
+    private var tempo = TempoPlanner(Genres.byId(settings.selectedGenreId))
+    private val turnFilter = TurnFilterEnvelope()
+    private val variants = VariantPlanner()
+
+    @Volatile private var activeGenre: SoundProfile = Genres.byId(settings.selectedGenreId)
+    @Volatile private var activeLayers: SpeedLayers = loadLayers(activeGenre)
+
+    private val _ui = MutableStateFlow(
+        AdaptiveUiState(
+            locationGranted = sensors.hasLocationPermission(),
+            genre = activeGenre,
+            bpm = activeGenre.baseBpm,
+            bpmLockEnabled = settings.bpmLockEnabled(activeGenre.id),
+            bpmLockValue = settings.bpmLockValue(activeGenre.id, activeGenre.baseBpm),
+            layersCustomised = settings.customLayers(activeGenre.id) != null
+        )
+    )
+    val uiState: StateFlow<AdaptiveUiState> = _ui.asStateFlow()
+
+    init {
+        if (_ui.value.bpmLockEnabled) tempo.lockedBpm = _ui.value.bpmLockValue
+        engine.configureProfile(activeGenre)
+    }
+
+    private val _sim = MutableStateFlow(SimulatorState())
+    val simulator: StateFlow<SimulatorState> = _sim.asStateFlow()
+
+    private var job: Job? = null
+
+    // What the engine has been told to play (so only differences get loaded / swapped).
+    private val selectionMutex = Mutex()
+    @Volatile private var desiredKey: MusicKey = keyDirector.key
+    @Volatile private var desiredVariants: Map<StemSlot, Int> = variants.snapshot()
+    private val queued = HashMap<StemSlot, Pair<MusicKey?, Int>>()
+
+    private var lastLoop = -1
+    private var lastState: DrivingState? = null
+    private var fadeDownLongUntil = 0L
+
+    private fun loadLayers(profile: SoundProfile): SpeedLayers {
+        val custom = settings.customLayers(profile.id) ?: return profile.defaultLayers
+        var layers = profile.defaultLayers
+        for (slot in StemSlot.values()) layers = layers.withSlot(slot, custom.getValue(slot))
+        return layers
+    }
+
+    // ---- audio focus ----
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var focusRequest: AudioFocusRequest? = null
+    private var resumeOnFocusGain = false
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeOnFocusGain = false
+                pauseInternal(abandon = true)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                resumeOnFocusGain = _ui.value.isPlaying
+                pauseInternal(abandon = false)
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> engine.setDuck(0.3f)
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                engine.setDuck(1f)
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    setPlaying(true)
+                }
+            }
+        }
+    }
+
+    private fun requestFocus(): Boolean {
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        focusRequest = req
+        return audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonFocus() {
+        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        focusRequest = null
+    }
+
+    // ---- public actions ----
+
+    @Synchronized
+    fun setPlaying(play: Boolean) {
+        if (play == _ui.value.isPlaying) return
+        if (play) {
+            if (!requestFocus()) {
+                _ui.update { it.copy(note = "Audio focus denied (call or navigation prompt active)") }
+                return
+            }
+            _ui.update { it.copy(isPlaying = true, note = null, locationGranted = sensors.hasLocationPermission()) }
+            startPipeline()
+        } else {
+            pauseInternal(abandon = true)
+        }
+    }
+
+    private fun pauseInternal(abandon: Boolean) {
+        _ui.update { it.copy(isPlaying = false) }
+        stopPipeline()
+        if (abandon) abandonFocus()
+    }
+
+    fun toggleAutoAdapt() = setAutoAdapt(!_ui.value.autoAdapt)
+
+    fun setAutoAdapt(auto: Boolean) {
+        if (auto) keyDirector.reset()
+        _ui.update { it.copy(autoAdapt = auto) }
+    }
+
+    /** "Change vibe": modulate to a neighbouring key right now (lands on the next bar line). */
+    fun nextVibe() {
+        val change = keyDirector.advance(SystemClock.elapsedRealtime())
+        requestKey(change.key, "manual")
+    }
+
+    /** Jump to a specific key and lock it. */
+    fun jumpToKey(key: MusicKey) {
+        keyDirector.jumpTo(key, SystemClock.elapsedRealtime())
+        _ui.update { it.copy(autoAdapt = false) }
+        requestKey(key, "manual")
+    }
+
+    /** Switches to a different genre: stops what's playing and loads the new one's stems fresh. */
+    fun selectGenre(profile: SoundProfile) {
+        if (profile.id == activeGenre.id) return
+        activeGenre = profile
+        activeLayers = loadLayers(profile)
+        settings.selectedGenreId = profile.id
+        tempo.setProfile(profile)
+        tempo.lockedBpm = if (settings.bpmLockEnabled(profile.id)) settings.bpmLockValue(profile.id, profile.baseBpm) else null
+        queued.clear()
+        desiredKey = MusicKey.A_MINOR
+        keyDirector.jumpTo(desiredKey, SystemClock.elapsedRealtime())
+        desiredVariants = variants.snapshot()
+        lastLoop = -1
+        engine.configureProfile(profile)
+        _ui.update {
+            it.copy(
+                genre = profile,
+                key = desiredKey,
+                bpm = profile.baseBpm,
+                bpmLockEnabled = tempo.lockedBpm != null,
+                bpmLockValue = tempo.lockedBpm ?: profile.baseBpm,
+                layersCustomised = settings.customLayers(profile.id) != null,
+                hasUnsavedLayerEdits = false
+            )
+        }
+        if (_ui.value.isPlaying) scheduleSelection(Quantize.NOW, 1.0f)
+    }
+
+    /** Pro Settings: lock the tempo to a fixed value (so BPM never deforms the tone), or unlock it. */
+    fun setBpmLock(enabled: Boolean, value: Float) {
+        val clamped = value.coerceIn(activeGenre.minBpm, activeGenre.maxBpm)
+        settings.setBpmLock(activeGenre.id, enabled, clamped)
+        tempo.lockedBpm = if (enabled) clamped else null
+        _ui.update { it.copy(bpmLockEnabled = enabled, bpmLockValue = clamped) }
+    }
+
+    /** Pro Settings: the six speed-anchor gains (0/30/50/70/90/120 km/h) for one layer, right now. */
+    fun layerAnchors(slot: StemSlot): FloatArray = activeLayers.anchorsFor(slot)
+
+    /**
+     * Pro Settings: live-previews one layer's buildup curve while the person drags its slider (so
+     * they can hear the change immediately), WITHOUT persisting it - call [saveLayerEdits] for that.
+     */
+    fun previewLayerAnchors(slot: StemSlot, anchors: FloatArray) {
+        activeLayers = activeLayers.withSlot(slot, anchors)
+        _ui.update { it.copy(hasUnsavedLayerEdits = true) }
+    }
+
+    /** Pro Settings: persist whatever is currently being previewed for the active genre. */
+    fun saveLayerEdits() {
+        val table = StemSlot.values().associateWith { activeLayers.anchorsFor(it) }
+        settings.saveCustomLayers(activeGenre.id, table)
+        _ui.update { it.copy(layersCustomised = true, hasUnsavedLayerEdits = false) }
+    }
+
+    /** Pro Settings: discard every customisation for the active genre and go back to its shipped buildup. */
+    fun resetLayers() {
+        settings.resetCustomLayers(activeGenre.id)
+        activeLayers = activeGenre.defaultLayers
+        _ui.update { it.copy(layersCustomised = false, hasUnsavedLayerEdits = false) }
+    }
+
+    fun updateSimulator(transform: (SimulatorState) -> SimulatorState) = _sim.update(transform)
+
+    /** Simulator helper: drive a ~3.5 s corner at 50 km/h so the turn trigger can be tested. */
+    fun simulateTurn() {
+        scope.launch {
+            val before = _sim.value
+            _sim.update { it.copy(enabled = true, trafficPattern = false, speedKmh = maxOf(it.speedKmh, 50f), longG = 0f, latG = 0.30f) }
+            delay(3_500)
+            _sim.update { it.copy(latG = before.latG) }
+        }
+    }
+
+    fun onPermissionsChanged() {
+        _ui.update { it.copy(locationGranted = sensors.hasLocationPermission()) }
+        if (_ui.value.isPlaying) sensors.restartLocation()
+    }
+
+    // ---- key / selection ----
+
+    private fun requestKey(key: MusicKey, reason: String) {
+        desiredKey = key
+        _ui.update { it.copy(key = key, keyReason = reason) }
+        scheduleSelection(Quantize.BAR, 1.8f)
+    }
+
+    /** Loads + queues the current selection on a background coroutine so the 20 Hz tick never stalls. */
+    private fun scheduleSelection(quantize: Quantize, fade: Float) {
+        scope.launch {
+            try {
+                applySelection(quantize, fade)
+            } catch (e: Exception) {
+                Log.e("AdaptiveController", "stem load failed", e)
+                _ui.update { it.copy(note = "Could not load audio: ${e.message}") }
+            }
+        }
+    }
+
+    /** Loads whatever differs from what was already queued and hands it to the engine. */
+    private suspend fun applySelection(quantize: Quantize, fade: Float) = selectionMutex.withLock {
+        val profile = activeGenre
+        val key = desiredKey
+        val vars = desiredVariants
+        fun want(slot: StemSlot) = Pair(if (slot.keyed) key else null, vars[slot] ?: 0)
+        val changed = StemSlot.values().filter { queued[it] != want(it) }
+        if (changed.isEmpty()) return@withLock
+        val loaded = coroutineScope {
+            changed.map { slot -> async { slot to soundtrack.stem(profile, slot, key, vars[slot] ?: 0) } }.awaitAll()
+        }
+        if (profile.id != activeGenre.id) return@withLock // genre changed again while this load was in flight
+        engine.swapStems(loaded.toMap(), quantize, fade)
+        for (slot in changed) queued[slot] = want(slot)
+    }
+
+    // ---- pipeline ----
+
+    private fun startPipeline() {
+        job?.cancel()
+        analyzer.reset()
+        keyDirector.reset()
+        tempo.reset(SystemClock.elapsedRealtime())
+        turnFilter.reset()
+        lastLoop = -1
+        lastState = null
+        job = scope.launch {
+            sensors.start()
+            engine.start()
+            try {
+                applySelection(Quantize.NOW, 1.2f)
+            } catch (e: Exception) {
+                Log.e("AdaptiveController", "initial load failed", e)
+                _ui.update { it.copy(note = "Could not load audio: ${e.message}") }
+            }
+            try {
+                while (isActive) {
+                    try {
+                        tick()
+                    } catch (e: Exception) {
+                        Log.e("AdaptiveController", "tick failed", e)
+                        _ui.update { it.copy(note = "Audio error: ${e.message}") }
+                    }
+                    delay(50)
+                }
+            } finally {
+                sensors.stop()
+            }
+        }
+    }
+
+    private fun stopPipeline() {
+        job?.cancel()
+        job = null
+        engine.stop()
+    }
+
+    private fun tick() {
+        val now = SystemClock.elapsedRealtime()
+        val sim = _sim.value
+        val tel: Telemetry = if (sim.enabled) sim.toTelemetry(now) else sensors.telemetry.value
+        val snap = analyzer.update(tel, now)
+        val st = _ui.value
+
+        // Key modulation: speed-limit change, 2-3 min steady, or a sustained corner.
+        if (st.autoAdapt) {
+            keyDirector.update(tel, now)?.let { requestKey(it.key, it.reason.name.lowercase()) }
+        }
+
+        // Slow tempo drift (engine glides towards it, max +-5 BPM per commit) - or a locked value.
+        engine.setTempoBpm(tempo.update(snap, now))
+
+        // Instant corner filter sweep, independent of the slower "sustained turn -> chord change" logic.
+        engine.setTurnAmount(turnFilter.update(tel.latG, now))
+
+        // At every loop start: choose next loop's variants (swapped in exactly at the loop point).
+        val loops = engine.loopCount
+        if (loops != lastLoop) {
+            lastLoop = loops
+            desiredVariants = variants.next(SongArc.sectionAt(loops + 1))
+            scheduleSelection(Quantize.LOOP, 0.35f)
+        }
+        val section = SongArc.sectionAt(loops)
+
+        // Layer levels. Attack is fast; release is slower, longest right after an energy drop.
+        if (snap.state != lastState) {
+            val dropped = lastState != null && snap.state.rank < lastState!!.rank
+            if (dropped) fadeDownLongUntil = now + 3_000L
+            lastState = snap.state
+        }
+        val mix = MixRules.target(snap, section, activeLayers)
+        engine.setMix(mix, fadeUp = 0.4f, fadeDown = if (now < fadeDownLongUntil) 2.5f else 1.0f)
+
+        _ui.update {
+            it.copy(
+                key = desiredKey,
+                bpm = engine.currentBpm,
+                section = section,
+                drivingState = snap.state,
+                intensity = snap.intensity,
+                speedKmh = snap.speedKmh,
+                steadySecs = (keyDirector.steadyMs / 1000).toInt(),
+                levels = engine.levels.value,
+                gpsLocked = tel.speedKnown,
+                sensorOnly = snap.sensorOnly,
+                simulatorActive = sim.enabled
+            )
+        }
+    }
+}
