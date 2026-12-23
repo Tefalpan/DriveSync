@@ -1,5 +1,9 @@
 package com.example.adaptivedrive.ui
+package com.example.adaptivedrive.ui
 
+import androidx.compose.runtime.State
+import androidx.compose.ui.graphics.Color
+import kotlin.reflect.KProperty
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +25,7 @@ val TextOnDark = Color(0xFFE9EEF5)
  * Settings fades the whole UI across instead of jumping).
  */
 @Composable
+private operator fun State<Color>.getValue(thisRef: Any?, property: KProperty<*>): Color = value
 fun AdaptiveDriveTheme(
     accentPrimary: Color = DefaultAccentPrimary,
     accentSecondary: Color = DefaultAccentSecondary,
