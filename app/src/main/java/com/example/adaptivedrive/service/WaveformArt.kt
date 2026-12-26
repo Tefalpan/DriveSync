@@ -3,10 +3,8 @@ package com.example.adaptivedrive.service
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Shader
 import com.example.adaptivedrive.domain.StemSlot
 import java.io.ByteArrayOutputStream
 
@@ -22,8 +20,9 @@ object WaveformArt {
     fun render(levels: Map<StemSlot, Float>, accentPrimary: Long, accentSecondary: Long): ByteArray {
         val bmp = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0B0E13") }
-        canvas.drawRoundRect(RectF(0f, 0f, SIZE.toFloat(), SIZE.toFloat()), 36f, 36f, bg)
+        // Flat, no gradients - matches the app's Teenage Engineering-inspired panel look.
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#121214") }
+        canvas.drawRoundRect(RectF(0f, 0f, SIZE.toFloat(), SIZE.toFloat()), 24f, 24f, bg)
 
         val slots = StemSlot.values()
         val n = slots.size
@@ -33,21 +32,21 @@ object WaveformArt {
         val baseline = SIZE - margin
         val maxH = SIZE - 2 * margin
 
-        val gradient = LinearGradient(
-            0f, 0f, SIZE.toFloat(), 0f,
-            (accentPrimary.toInt()), (accentSecondary.toInt()),
-            Shader.TileMode.CLAMP
-        )
-        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = gradient }
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentPrimary.toInt() }
         val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(28, 255, 255, 255) }
+        val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accentSecondary.toInt(); style = Paint.Style.STROKE; strokeWidth = 3f
+        }
 
         for ((i, slot) in slots.withIndex()) {
             val x = margin + i * (barW + gap)
-            // Faint full-height track behind each bar, so silent layers still read as "present".
-            canvas.drawRoundRect(RectF(x, margin, x + barW, baseline), barW / 2, barW / 2, trackPaint)
+            // Faint flat track behind each bar (thin outline, no fill), so silent layers still read as "present".
+            val trackRect = RectF(x, margin, x + barW, baseline)
+            canvas.drawRoundRect(trackRect, 4f, 4f, trackPaint)
+            canvas.drawRoundRect(trackRect, 4f, 4f, outlinePaint)
             val level = (levels[slot] ?: 0f).coerceIn(0f, 1f)
-            val h = (maxH * (0.05f + 0.95f * level)).coerceAtLeast(barW) // always show a small rounded nub
-            canvas.drawRoundRect(RectF(x, baseline - h, x + barW, baseline), barW / 2, barW / 2, barPaint)
+            val h = (maxH * (0.05f + 0.95f * level)).coerceAtLeast(barW * 0.5f) // always show a small flat nub
+            canvas.drawRoundRect(RectF(x, baseline - h, x + barW, baseline), 4f, 4f, barPaint)
         }
 
         val out = ByteArrayOutputStream()

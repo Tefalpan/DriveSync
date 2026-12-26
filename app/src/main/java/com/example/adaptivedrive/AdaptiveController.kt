@@ -26,6 +26,7 @@ import com.example.adaptivedrive.domain.Telemetry
 import com.example.adaptivedrive.domain.TempoPlanner
 import com.example.adaptivedrive.domain.TurnFilterEnvelope
 import com.example.adaptivedrive.domain.VariantPlanner
+import com.example.adaptivedrive.domain.VehicleMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +75,7 @@ data class SimulatorState(
 
 data class AdaptiveUiState(
     val isPlaying: Boolean = false,
-    /** On: key changes automatically (steady 2-3 min / speed-limit change / corners). Off: key is locked. */
+    /** On: key changes automatically after 2-3 min at a steady speed. Off: key is locked. */
     val autoAdapt: Boolean = true,
     val key: MusicKey = MusicKey.A_MINOR,
     val keyReason: String? = null,
@@ -92,6 +93,8 @@ data class AdaptiveUiState(
     // ---- genre + Pro Settings ----
     val genre: SoundProfile = Genres.DEFAULT,
     val availableGenres: List<SoundProfile> = Genres.ALL,
+    val vehicleMode: VehicleMode = VehicleMode.CAR,
+    val availableVehicleModes: List<VehicleMode> = VehicleMode.ALL,
     val bpmLockEnabled: Boolean = false,
     val bpmLockValue: Float = Genres.DEFAULT.baseBpm,
     /** True once the active genre's buildup has been customised away from its shipped default. */
@@ -115,13 +118,14 @@ class AdaptiveController @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val analyzer = DrivingStateAnalyzer()
-    private val keyDirector = KeyDirector()
-    private var tempo = TempoPlanner(Genres.byId(settings.selectedGenreId))
+    @Volatile private var activeMode: VehicleMode = VehicleMode.byId(settings.selectedVehicleModeId)
+    private val keyDirector = KeyDirector(mode = activeMode)
+    private var tempo = TempoPlanner(Genres.byId(settings.selectedGenreId), activeMode)
     private val turnFilter = TurnFilterEnvelope()
     private val variants = VariantPlanner()
 
     @Volatile private var activeGenre: SoundProfile = Genres.byId(settings.selectedGenreId)
-    @Volatile private var activeLayers: SpeedLayers = loadLayers(activeGenre)
+    @Volatile private var activeLayers: SpeedLayers = loadLayers(activeGenre, activeMode)
 
     private val _ui = MutableStateFlow(
         AdaptiveUiState(
@@ -130,7 +134,8 @@ class AdaptiveController @Inject constructor(
             bpm = activeGenre.baseBpm,
             bpmLockEnabled = settings.bpmLockEnabled(activeGenre.id),
             bpmLockValue = settings.bpmLockValue(activeGenre.id, activeGenre.baseBpm),
-            layersCustomised = settings.customLayers(activeGenre.id) != null
+            vehicleMode = activeMode,
+            layersCustomised = settings.customLayers(activeGenre.id, activeMode.id) != null
         )
     )
     val uiState: StateFlow<AdaptiveUiState> = _ui.asStateFlow()
@@ -155,8 +160,8 @@ class AdaptiveController @Inject constructor(
     private var lastState: DrivingState? = null
     private var fadeDownLongUntil = 0L
 
-    private fun loadLayers(profile: SoundProfile): SpeedLayers {
-        val custom = settings.customLayers(profile.id) ?: return profile.defaultLayers
+    private fun loadLayers(profile: SoundProfile, mode: VehicleMode): SpeedLayers {
+        val custom = settings.customLayers(profile.id, mode.id) ?: return profile.defaultLayers
         var layers = profile.defaultLayers
         for (slot in StemSlot.values()) layers = layers.withSlot(slot, custom.getValue(slot))
         return layers
@@ -254,7 +259,7 @@ class AdaptiveController @Inject constructor(
     fun selectGenre(profile: SoundProfile) {
         if (profile.id == activeGenre.id) return
         activeGenre = profile
-        activeLayers = loadLayers(profile)
+        activeLayers = loadLayers(profile, activeMode)
         settings.selectedGenreId = profile.id
         tempo.setProfile(profile)
         tempo.lockedBpm = if (settings.bpmLockEnabled(profile.id)) settings.bpmLockValue(profile.id, profile.baseBpm) else null
@@ -271,11 +276,32 @@ class AdaptiveController @Inject constructor(
                 bpm = profile.baseBpm,
                 bpmLockEnabled = tempo.lockedBpm != null,
                 bpmLockValue = tempo.lockedBpm ?: profile.baseBpm,
-                layersCustomised = settings.customLayers(profile.id) != null,
+                layersCustomised = settings.customLayers(profile.id, activeMode.id) != null,
                 hasUnsavedLayerEdits = false
             )
         }
         if (_ui.value.isPlaying) scheduleSelection(Quantize.NOW, 1.0f)
+    }
+
+    /**
+     * Switches between Car (Belgian speed limits, 0-120 km/h) and Bike (0-25 km/h, the EU e-bike
+     * assist cutoff) - same genres and buildup SHAPE, just mapped onto realistic speeds for whichever
+     * vehicle you're on. Does not interrupt playback or reload any audio.
+     */
+    fun selectVehicleMode(mode: VehicleMode) {
+        if (mode.id == activeMode.id) return
+        activeMode = mode
+        activeLayers = loadLayers(activeGenre, mode)
+        settings.selectedVehicleModeId = mode.id
+        keyDirector.setVehicleMode(mode)
+        tempo.setVehicleMode(mode)
+        _ui.update {
+            it.copy(
+                vehicleMode = mode,
+                layersCustomised = settings.customLayers(activeGenre.id, mode.id) != null,
+                hasUnsavedLayerEdits = false
+            )
+        }
     }
 
     /** Pro Settings: lock the tempo to a fixed value (so BPM never deforms the tone), or unlock it. */
@@ -286,7 +312,7 @@ class AdaptiveController @Inject constructor(
         _ui.update { it.copy(bpmLockEnabled = enabled, bpmLockValue = clamped) }
     }
 
-    /** Pro Settings: the six speed-anchor gains (0/30/50/70/90/120 km/h) for one layer, right now. */
+    /** Pro Settings: the six speed-anchor gains for one layer, for the active genre + vehicle mode. */
     fun layerAnchors(slot: StemSlot): FloatArray = activeLayers.anchorsFor(slot)
 
     /**
@@ -298,16 +324,16 @@ class AdaptiveController @Inject constructor(
         _ui.update { it.copy(hasUnsavedLayerEdits = true) }
     }
 
-    /** Pro Settings: persist whatever is currently being previewed for the active genre. */
+    /** Pro Settings: persist whatever is currently being previewed for the active genre + vehicle mode. */
     fun saveLayerEdits() {
         val table = StemSlot.values().associateWith { activeLayers.anchorsFor(it) }
-        settings.saveCustomLayers(activeGenre.id, table)
+        settings.saveCustomLayers(activeGenre.id, activeMode.id, table)
         _ui.update { it.copy(layersCustomised = true, hasUnsavedLayerEdits = false) }
     }
 
-    /** Pro Settings: discard every customisation for the active genre and go back to its shipped buildup. */
+    /** Pro Settings: discard customisation for the active genre + vehicle mode, back to its shipped buildup. */
     fun resetLayers() {
-        settings.resetCustomLayers(activeGenre.id)
+        settings.resetCustomLayers(activeGenre.id, activeMode.id)
         activeLayers = activeGenre.defaultLayers
         _ui.update { it.copy(layersCustomised = false, hasUnsavedLayerEdits = false) }
     }
@@ -413,7 +439,7 @@ class AdaptiveController @Inject constructor(
         val snap = analyzer.update(tel, now)
         val st = _ui.value
 
-        // Key modulation: speed-limit change, 2-3 min steady, or a sustained corner.
+        // Key modulation: ONLY 2-3 min at a steady speed - nothing else changes the key.
         if (st.autoAdapt) {
             keyDirector.update(tel, now)?.let { requestKey(it.key, it.reason.name.lowercase()) }
         }
@@ -439,7 +465,7 @@ class AdaptiveController @Inject constructor(
             if (dropped) fadeDownLongUntil = now + 3_000L
             lastState = snap.state
         }
-        val mix = MixRules.target(snap, section, activeLayers)
+        val mix = MixRules.target(snap, section, activeLayers, activeMode)
         engine.setMix(mix, fadeUp = 0.4f, fadeDown = if (now < fadeDownLongUntil) 2.5f else 1.0f)
 
         _ui.update {

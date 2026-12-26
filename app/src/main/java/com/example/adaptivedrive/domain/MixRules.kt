@@ -7,8 +7,9 @@ import kotlin.math.min
  * Maps driving snapshot + arrangement section to per-stem target levels and a low-pass cutoff.
  *
  * Primary driver is SPEED: [SpeedLayers] gives a continuous, piece-wise-linear bed of layer gains
- * anchored at the five Belgian speed limits, so accelerating/decelerating fades layers in and out
- * smoothly instead of snapping between presets. On top of that:
+ * anchored at the active [VehicleMode]'s speed tiers (Belgian limits for a car, 0-25 km/h for a bike),
+ * so accelerating/decelerating fades layers in and out smoothly instead of snapping between presets.
+ * On top of that:
  *  - driving STATE still matters: stop-and-go dampens drums (avoids fatigue in traffic jams) even if
  *    the instantaneous speed briefly sits in a "should have drums" band; spirited driving pushes the
  *    lead/groove a little further and brightens the filter so pushing hard is audible;
@@ -18,11 +19,11 @@ import kotlin.math.min
  *    what speed already decided.
  */
 object MixRules {
-    fun target(s: DrivingSnapshot, section: Section, layers: SpeedLayers): MixTarget {
+    fun target(s: DrivingSnapshot, section: Section, layers: SpeedLayers, mode: VehicleMode): MixTarget {
         val speed = s.speedKmh
         val levels = HashMap<StemSlot, Float>(StemSlot.values().size)
-        for (slot in StemSlot.values()) levels[slot] = layers.gain(slot, speed)
-        var cutoff = layers.cutoff(speed)
+        for (slot in StemSlot.values()) levels[slot] = layers.gain(slot, speed, mode)
+        var cutoff = layers.cutoff(speed, mode)
 
         when (s.state) {
             DrivingState.PARKED -> Unit // speed bed already collapses to pad+melody at 0 km/h

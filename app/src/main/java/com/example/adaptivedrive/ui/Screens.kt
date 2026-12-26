@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -28,20 +27,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.adaptivedrive.AdaptiveUiState
 import com.example.adaptivedrive.SimulatorState
 import com.example.adaptivedrive.domain.MusicKey
-import com.example.adaptivedrive.domain.SpeedLayers
 import com.example.adaptivedrive.domain.StemSlot
 
 @Composable
@@ -53,31 +51,33 @@ fun MainScreen(vm: MainViewModel, onRequestPermissions: () -> Unit) {
     ) {
         var tab by rememberSaveable { mutableIntStateOf(0) }
         val sim by vm.sim.collectAsStateWithLifecycle()
-        val tabs = listOf(
-            "Drive" to "\uD83D\uDE97", "Simulator" to "\uD83C\uDF9B",
-            "Keys" to "\uD83C\uDFBC", "Settings" to "\u2699\uFE0F"
-        )
+        val tabs = listOf("Drive", "Simulator", "Settings")
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 NavigationBar(
-                    containerColor = SurfaceDark,
+                    containerColor = ModuleSurface,
                     tonalElevation = 0.dp,
                     windowInsets = NavigationBarDefaults.windowInsets
                 ) {
-                    tabs.forEachIndexed { i, (label, icon) ->
+                    tabs.forEachIndexed { i, label ->
                         NavigationBarItem(
                             selected = tab == i,
                             onClick = { tab = i },
-                            icon = { Text(icon, fontSize = 20.sp) },
-                            label = { Text(label) },
+                            icon = {},
+                            label = {
+                                Text(
+                                    label.uppercase(), letterSpacing = 1.sp,
+                                    fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                                unselectedIconColor = Color.White.copy(alpha = 0.55f),
-                                unselectedTextColor = Color.White.copy(alpha = 0.55f)
+                                indicatorColor = Color.Transparent,
+                                unselectedIconColor = Cream.copy(alpha = 0.5f),
+                                unselectedTextColor = Cream.copy(alpha = 0.5f)
                             )
                         )
                     }
@@ -88,7 +88,6 @@ fun MainScreen(vm: MainViewModel, onRequestPermissions: () -> Unit) {
                 when (tab) {
                     0 -> DriveScreen(ui, vm, onRequestPermissions)
                     1 -> SimulatorScreen(ui, sim, vm)
-                    2 -> KeysScreen(ui, vm)
                     else -> SettingsScreen(ui, vm)
                 }
             }
@@ -100,88 +99,90 @@ fun MainScreen(vm: MainViewModel, onRequestPermissions: () -> Unit) {
 private fun Page(content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) { content() }
 }
 
-private val dim @Composable get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+private val dim @Composable get() = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+
+@Composable
+private fun switchColors() = SwitchDefaults.colors(
+    checkedThumbColor = OnAccent,
+    checkedTrackColor = MaterialTheme.colorScheme.primary,
+    uncheckedBorderColor = OutlineBright
+)
+
+// ---------------------------------------------------------------------- DRIVE
 
 @Composable
 private fun DriveScreen(ui: AdaptiveUiState, vm: MainViewModel, onRequestPermissions: () -> Unit) {
     Page {
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(ui.genre.label.uppercase(), fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                Text(ui.key.label, fontSize = 30.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pill(ui.drivingState.label)
-                    Pill("${ui.bpm.toInt()} BPM" + if (ui.bpmLockEnabled) " \uD83D\uDD12" else "")
-                    Pill(ui.section.label)
-                }
-                Text("${ui.speedKmh.toInt()} km/h", color = dim, fontSize = 13.sp)
+        Module(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionLabel(ui.genre.label)
+                Text(ui.key.label, fontSize = 30.sp, fontWeight = FontWeight.Bold)
                 Text(
                     when {
-                        ui.simulatorActive -> "Source: simulator"
-                        ui.sensorOnly -> "No GPS speed, using motion sensors only"
-                        ui.gpsLocked -> "GPS locked"
-                        else -> "Waiting for GPS…"
+                        ui.simulatorActive -> "SOURCE: SIMULATOR"
+                        ui.sensorOnly -> "NO GPS - MOTION SENSORS ONLY"
+                        ui.gpsLocked -> "GPS LOCKED"
+                        else -> "WAITING FOR GPS…"
                     },
-                    fontSize = 12.sp, color = dim
+                    fontSize = 11.sp, letterSpacing = 0.8.sp, color = dim, fontFamily = MonoFont
                 )
-                if (ui.autoAdapt) {
-                    Text(
-                        "Next key change: ~2-3 min at a steady speed, or crossing a speed limit" +
-                            (ui.keyReason?.let { " · last change: $it" } ?: ""),
-                        fontSize = 12.sp, color = dim
-                    )
-                }
             }
         }
 
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            ReadoutModule("Speed", "${ui.speedKmh.toInt()}", Modifier.weight(1f))
+            ReadoutModule("BPM", "${ui.bpm.toInt()}" + if (ui.bpmLockEnabled) " \u25A0" else "", Modifier.weight(1f), accented = ui.bpmLockEnabled)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            ReadoutModule("State", ui.drivingState.label, Modifier.weight(1f))
+            ReadoutModule("Arc", ui.section.label, Modifier.weight(1f))
+        }
+
         if (!ui.locationGranted && !ui.simulatorActive) {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Module(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Location permission is off. Music will adapt to motion only.")
-                    GlassButton("Grant location", onRequestPermissions, filled = false)
+                    OutlineButton("Grant location", onRequestPermissions)
                 }
             }
         }
         ui.note?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-            GlassButton(
-                if (ui.isPlaying) "\u23F8  Pause" else "\u25B6  Play",
-                vm::togglePlay, Modifier.weight(1f)
-            )
-            GlassButton("\u23ED  Change key", vm::nextVibe, Modifier.weight(1f), filled = false)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            AccentButton(if (ui.isPlaying) "Pause" else "Play", vm::togglePlay, Modifier.weight(1f))
+            OutlineButton("Change key", vm::nextVibe, Modifier.weight(1f))
         }
-        GlassCard(Modifier.fillMaxWidth()) {
+        Module(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("Auto key changes")
-                    Text("Off = key stays locked", fontSize = 12.sp, color = dim)
+                    Text("Auto key changes", fontWeight = FontWeight.Medium)
+                    Text("~2-3 min at a steady speed · off = locked", fontSize = 11.sp, color = dim)
                 }
                 Switch(checked = ui.autoAdapt, onCheckedChange = { vm.toggleAutoAdapt() }, colors = switchColors())
             }
         }
 
-        Text("STEM MIXER", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel("Stem mixer")
+        Module(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 StemSlot.values().forEach { slot ->
                     val level = (ui.levels[slot] ?: 0f).coerceIn(0f, 1f)
                     Column {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(slot.label)
-                            Text("${(level * 100).toInt()}%", color = dim)
+                            Text(slot.label, fontSize = 13.sp)
+                            Text("${(level * 100).toInt()}%", color = dim, fontFamily = MonoFont, fontSize = 13.sp)
                         }
                         LinearProgressIndicator(
                             progress = { level }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                             color = MaterialTheme.colorScheme.primary,
-                            trackColor = Color.White.copy(alpha = 0.08f)
+                            trackColor = OutlineDim
                         )
                     }
                 }
@@ -190,27 +191,18 @@ private fun DriveScreen(ui: AdaptiveUiState, vm: MainViewModel, onRequestPermiss
     }
 }
 
-@Composable
-private fun Pill(text: String) {
-    GlassChip(text, selected = false, onClick = {})
-}
-
-@Composable
-private fun switchColors() = SwitchDefaults.colors(
-    checkedThumbColor = MaterialTheme.colorScheme.primary,
-    checkedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-)
+// ------------------------------------------------------------------- SIMULATOR
 
 @Composable
 private fun SimulatorScreen(ui: AdaptiveUiState, sim: SimulatorState, vm: MainViewModel) {
     Page {
-        Text("Drive simulator", fontSize = 22.sp)
+        Text("Drive simulator", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Text(
-            "Enable the simulator, press Play, then use presets or sliders. Drag Speed to feel the layers " +
-                "fade in and out; Corner triggers the filter sweep.",
-            color = dim
+            "Enable the simulator, press Play, then use presets or sliders. Drag Speed to feel the " +
+                "layers fade in and out; Corner triggers the filter sweep.",
+            color = dim, fontSize = 13.sp
         )
-        GlassCard(Modifier.fillMaxWidth()) {
+        Module(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -219,12 +211,12 @@ private fun SimulatorScreen(ui: AdaptiveUiState, sim: SimulatorState, vm: MainVi
                 Switch(checked = sim.enabled, onCheckedChange = { v -> vm.updateSim { it.copy(enabled = v) } }, colors = switchColors())
             }
         }
-        GlassButton(if (ui.isPlaying) "\u23F8  Pause" else "\u25B6  Play", vm::togglePlay, Modifier.fillMaxWidth())
+        AccentButton(if (ui.isPlaying) "Pause" else "Play", vm::togglePlay, Modifier.fillMaxWidth())
 
-        Text("Belgian speed limits", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+        SectionLabel("${ui.vehicleMode.label} speed presets")
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf(0f, 30f, 50f, 70f, 90f, 120f).forEach { kmh ->
-                GlassChip(
+            ui.vehicleMode.anchorsKmh.forEach { kmh ->
+                Chip(
                     if (kmh == 0f) "0" else kmh.toInt().toString(),
                     selected = false,
                     onClick = { vm.updateSim { it.copy(enabled = true, trafficPattern = false, speedKmh = kmh) } },
@@ -232,11 +224,11 @@ private fun SimulatorScreen(ui: AdaptiveUiState, sim: SimulatorState, vm: MainVi
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            GlassButton("Traffic", { vm.updateSim { it.copy(enabled = true, trafficPattern = true) } }, Modifier.weight(1f), filled = false)
-            GlassButton("Spirited", { vm.updateSim { it.copy(enabled = true, trafficPattern = false, speedKmh = 115f, longG = 0.15f, latG = 0.35f) } }, Modifier.weight(1f), filled = false)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlineButton("Traffic", { vm.updateSim { it.copy(enabled = true, trafficPattern = true) } }, Modifier.weight(1f))
+            OutlineButton("Spirited", { vm.updateSim { it.copy(enabled = true, trafficPattern = false, speedKmh = 115f, longG = 0.15f, latG = 0.35f) } }, Modifier.weight(1f))
         }
-        GlassButton("\u21AA  Corner (filter sweep only - no key change)", vm::simulateTurn, Modifier.fillMaxWidth(), filled = false)
+        OutlineButton("Corner (filter sweep only)", vm::simulateTurn, Modifier.fillMaxWidth())
 
         LabeledSlider("Speed", "${sim.speedKmh.toInt()} km/h", sim.speedKmh, 0f..200f, !sim.trafficPattern) { v ->
             vm.updateSim { it.copy(speedKmh = v) }
@@ -247,13 +239,18 @@ private fun SimulatorScreen(ui: AdaptiveUiState, sim: SimulatorState, vm: MainVi
         LabeledSlider("Cornering", "%.2f g".format(sim.latG), sim.latG, 0f..0.8f, !sim.trafficPattern) { v ->
             vm.updateSim { it.copy(latG = v) }
         }
-        if (sim.trafficPattern) Text("Traffic pattern is driving speed and acceleration automatically.", fontSize = 12.sp)
+        if (sim.trafficPattern) Text("Traffic pattern is driving speed and acceleration automatically.", fontSize = 12.sp, color = dim)
 
-        Text(
-            "Now: ${ui.drivingState.label} · ${ui.key.label} · ${ui.bpm.toInt()} BPM · ${ui.section.label} · " +
-                "intensity ${(ui.intensity * 100).toInt()}% · steady ${ui.steadySecs} s",
-            color = MaterialTheme.colorScheme.secondary
-        )
+        Module(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SectionLabel("Now")
+                Text(
+                    "${ui.drivingState.label} · ${ui.key.label} · ${ui.bpm.toInt()} BPM · ${ui.section.label}\n" +
+                        "intensity ${(ui.intensity * 100).toInt()}% · steady ${ui.steadySecs}s",
+                    fontFamily = MonoFont, fontSize = 13.sp
+                )
+            }
+        }
     }
 }
 
@@ -264,75 +261,63 @@ private fun LabeledSlider(
 ) {
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(title); Text(value)
+            Text(title, fontSize = 13.sp)
+            Text(value, fontFamily = MonoFont, fontSize = 13.sp)
         }
-        Slider(value = v, onValueChange = onChange, valueRange = range, enabled = enabled, colors = glassSliderColors())
+        Slider(value = v, onValueChange = onChange, valueRange = range, enabled = enabled, colors = flatSliderColors())
     }
 }
 
-@Composable
-private fun KeysScreen(ui: AdaptiveUiState, vm: MainViewModel) {
-    Page {
-        Text(ui.genre.label, fontSize = 22.sp)
-        Text(ui.genre.blurb, color = dim)
-        Text(
-            "Five related keys. Tap one to jump there and lock it; switch auto key changes back on " +
-                "from the Drive tab.",
-            color = dim
-        )
-        MusicKey.values().forEach { key ->
-            val active = ui.key == key
-            GlassCard(Modifier.fillMaxWidth(), selected = active, onClick = { vm.jumpToKey(key) }) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(key.label, fontSize = 18.sp)
-                        if (active) Text("Now", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                    }
-                    Text("Modulates to: " + key.neighbors.joinToString(", ") { it.label }, fontSize = 13.sp, color = dim)
-                }
-            }
-        }
-        Text(
-            "Layers: pad, bass, melody, lead, vocal chops, and light/full drums. Each has alternative loops " +
-                "that rotate every loop, plus a longer build/groove/peak/breakdown arrangement cycle.",
-            fontSize = 12.sp, color = dim
-        )
-    }
-}
+// -------------------------------------------------------------------- SETTINGS
 
 @Composable
 private fun SettingsScreen(ui: AdaptiveUiState, vm: MainViewModel) {
     Page {
-        Text("Settings", fontSize = 22.sp)
+        Text("Settings", fontSize = 22.sp, fontWeight = FontWeight.Bold)
 
-        Text("GENRE", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-        ui.availableGenres.forEach { profile ->
-            val active = ui.genre.id == profile.id
-            GlassCard(Modifier.fillMaxWidth(), selected = active, onClick = { vm.selectGenre(profile) }) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(profile.label, fontSize = 16.sp)
-                        Text("${profile.baseBpm.toInt()} BPM" + if (active) " · Playing" else "", fontSize = 12.sp, color = dim)
+        SectionLabel("Vehicle")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            ui.availableVehicleModes.forEach { mode ->
+                val active = ui.vehicleMode.id == mode.id
+                Module(Modifier.weight(1f), selected = active, onClick = { vm.selectVehicleMode(mode) }) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(mode.label, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("0-${mode.topSpeedKmh.toInt()} km/h", fontSize = 11.sp, color = dim, fontFamily = MonoFont)
                     }
-                    Text(profile.blurb, fontSize = 12.sp, color = dim)
                 }
             }
         }
 
-        Divider(Modifier.padding(vertical = 4.dp), color = Color.White.copy(alpha = 0.08f))
+        SectionLabel("Genre")
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ui.availableGenres.chunked(2).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    row.forEach { profile ->
+                        val active = ui.genre.id == profile.id
+                        Module(Modifier.weight(1f), selected = active, onClick = { vm.selectGenre(profile) }) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(profile.label, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("${profile.baseBpm.toInt()} BPM", fontSize = 11.sp, color = dim, fontFamily = MonoFont)
+                            }
+                        }
+                    }
+                    if (row.size == 1) Box(Modifier.weight(1f))
+                }
+            }
+        }
 
-        Text("TEMPO", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-        Text(
-            "Varispeed BPM changes the pitch a little. Lock it to a fixed value if you'd rather the tone " +
-                "never shifts.",
-            fontSize = 12.sp, color = dim
-        )
-        GlassCard(Modifier.fillMaxWidth()) {
+        Divider(Modifier.padding(vertical = 2.dp), color = OutlineDim)
+
+        SectionLabel("Tempo")
+        Module(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Lock BPM", Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("Lock BPM", fontWeight = FontWeight.Medium)
+                    Text("Varispeed shifts pitch a little; lock for a fixed tone", fontSize = 11.sp, color = dim)
+                }
                 Switch(
                     checked = ui.bpmLockEnabled,
                     onCheckedChange = { on -> vm.setBpmLock(on, ui.bpmLockValue) },
@@ -349,52 +334,76 @@ private fun SettingsScreen(ui: AdaptiveUiState, vm: MainViewModel) {
             vm.setBpmLock(true, v)
         }
 
-        Divider(Modifier.padding(vertical = 4.dp), color = Color.White.copy(alpha = 0.08f))
+        Divider(Modifier.padding(vertical = 2.dp), color = OutlineDim)
 
-        Text("PRO: SOUND BUILDUP", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-        Text(
-            "What plays at each speed, for ${ui.genre.label} - including standing still (0). Pick a " +
-                "speed, then drag each layer's level for it, and tap Save when you're happy.",
-            fontSize = 12.sp, color = dim
-        )
-        var speedIdx by remember(ui.genre.id) { mutableIntStateOf(0) }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            items(SpeedLayers.ANCHORS_KMH.size) { i ->
-                val kmh = SpeedLayers.ANCHORS_KMH[i]
-                GlassChip(if (kmh == 0f) "0" else kmh.toInt().toString(), selected = speedIdx == i, onClick = { speedIdx = i })
-            }
-        }
-        GlassCard(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StemSlot.values().forEach { slot ->
-                    ProLayerSlider(vm, slot, ui.genre.id, speedIdx)
+        var section by rememberSaveable { mutableIntStateOf(0) }
+        SegmentedControl(listOf("Keys", "Pro settings"), section, { section = it }, Modifier.fillMaxWidth())
+        if (section == 0) KeysSection(ui, vm) else ProSettingsSection(ui, vm)
+    }
+}
+
+@Composable
+private fun KeysSection(ui: AdaptiveUiState, vm: MainViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(ui.genre.blurb, color = dim, fontSize = 13.sp)
+        MusicKey.values().forEach { key ->
+            val active = ui.key == key
+            Module(Modifier.fillMaxWidth(), selected = active, onClick = { vm.jumpToKey(key) }) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(key.label, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        if (active) Text("NOW", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontFamily = MonoFont)
+                    }
+                    Text("Modulates to: " + key.neighbors.joinToString(", ") { it.label }, fontSize = 12.sp, color = dim)
                 }
             }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            GlassButton(
-                "\uD83D\uDCBE  Save", vm::saveLayerEdits, Modifier.weight(1f),
-                enabled = ui.hasUnsavedLayerEdits
-            )
-            if (ui.layersCustomised) {
-                GlassButton("Reset to default", vm::resetLayers, Modifier.weight(1f), filled = false)
-            }
-        }
-        if (ui.hasUnsavedLayerEdits) {
-            Text("You have unsaved buildup changes for ${ui.genre.label}.", fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
         }
     }
 }
 
 @Composable
-private fun ProLayerSlider(vm: MainViewModel, slot: StemSlot, genreId: String, speedIdx: Int) {
-    // Re-seeds from the saved value whenever the genre or the selected speed changes; keeps the
-    // user's in-progress drag otherwise (vm.layerAnchors() is a snapshot, not an observed flow).
-    var value by remember(genreId, speedIdx, slot) { mutableFloatStateOf(vm.layerAnchors(slot)[speedIdx]) }
+private fun ProSettingsSection(ui: AdaptiveUiState, vm: MainViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "What plays at each speed, for ${ui.genre.label} on ${ui.vehicleMode.label.lowercase()} mode - " +
+                "including standing still (0). Pick a speed, drag each layer, then tap Save.",
+            fontSize = 12.sp, color = dim
+        )
+        var speedIdx by remember(ui.genre.id, ui.vehicleMode.id) { mutableIntStateOf(0) }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            items(ui.vehicleMode.anchorsKmh.size) { i ->
+                val kmh = ui.vehicleMode.anchorsKmh[i]
+                Chip(if (kmh == 0f) "0" else kmh.toInt().toString(), selected = speedIdx == i, onClick = { speedIdx = i })
+            }
+        }
+        Module(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                StemSlot.values().forEach { slot ->
+                    ProLayerSlider(vm, slot, ui.genre.id, ui.vehicleMode.id, speedIdx)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            AccentButton("Save", vm::saveLayerEdits, Modifier.weight(1f), enabled = ui.hasUnsavedLayerEdits)
+            if (ui.layersCustomised) {
+                OutlineButton("Reset to default", vm::resetLayers, Modifier.weight(1f))
+            }
+        }
+        if (ui.hasUnsavedLayerEdits) {
+            Text("Unsaved buildup changes for ${ui.genre.label}.", fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
+        }
+    }
+}
+
+@Composable
+private fun ProLayerSlider(vm: MainViewModel, slot: StemSlot, genreId: String, modeId: String, speedIdx: Int) {
+    // Re-seeds from the saved value whenever the genre, vehicle mode, or the selected speed changes;
+    // keeps the user's in-progress drag otherwise (vm.layerAnchors() is a snapshot, not an observed flow).
+    var value by remember(genreId, modeId, speedIdx, slot) { mutableFloatStateOf(vm.layerAnchors(slot)[speedIdx]) }
     Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(slot.label)
-            Text("${(value * 100).toInt()}%", color = dim)
+            Text(slot.label, fontSize = 13.sp)
+            Text("${(value * 100).toInt()}%", color = dim, fontFamily = MonoFont, fontSize = 13.sp)
         }
         Slider(
             value = value,
@@ -405,7 +414,7 @@ private fun ProLayerSlider(vm: MainViewModel, slot: StemSlot, genreId: String, s
                 vm.previewLayerAnchors(slot, anchors)
             },
             valueRange = 0f..1f,
-            colors = glassSliderColors()
+            colors = flatSliderColors()
         )
     }
 }

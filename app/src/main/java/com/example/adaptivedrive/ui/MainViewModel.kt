@@ -11,6 +11,7 @@ import com.example.adaptivedrive.SimulatorState
 import com.example.adaptivedrive.domain.MusicKey
 import com.example.adaptivedrive.domain.SoundProfile
 import com.example.adaptivedrive.domain.StemSlot
+import com.example.adaptivedrive.domain.VehicleMode
 import com.example.adaptivedrive.service.AdaptiveMusicService
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -49,6 +50,7 @@ class MainViewModel @Inject constructor(
 
     // ---- genre + Pro Settings ----
     fun selectGenre(profile: SoundProfile) = adaptive.selectGenre(profile)
+    fun selectVehicleMode(mode: VehicleMode) = adaptive.selectVehicleMode(mode)
     fun setBpmLock(enabled: Boolean, value: Float) = adaptive.setBpmLock(enabled, value)
     fun layerAnchors(slot: StemSlot): FloatArray = adaptive.layerAnchors(slot)
     fun previewLayerAnchors(slot: StemSlot, anchors: FloatArray) = adaptive.previewLayerAnchors(slot, anchors)

@@ -1,12 +1,29 @@
 # Adaptive Drive
 
 Android / Android Auto app with seven genres of generative soundtrack, each laid out across the
-five Belgian speed limits (30/50/70/90/120 km/h), with a "Pro Settings" screen to customise the
-buildup yourself and lock the tempo.
+driving speeds of a car or a bike, with a "Pro Settings" screen to customise the buildup yourself
+and lock the tempo.
 
 ## Build the APK (no Android Studio needed)
 1. Push this folder to a GitHub repo (make sure the hidden `.github` folder is included).
 2. The *Build APK* workflow runs on every push. Download the `AdaptiveDrive-debug-apk` artifact, unzip, install `app-debug.apk`.
+
+## The app
+Three tabs: **Drive** (now-playing readouts + the stem mixer), **Simulator** (test it at a desk), and
+**Settings** (vehicle, genre, tempo, plus a Keys/Pro Settings sub-switcher at the bottom). The look is
+Teenage Engineering-inspired: flat solid colors, thin outlines, no gradients or shadows, bold tracked
+uppercase labels, monospace numeric readouts, one accent color per genre that the whole UI re-tints to
+(`ui/Theme.kt`, `ui/TEComponents.kt` - `Module`, `AccentButton`, `OutlineButton`, `Chip`, `SegmentedControl`,
+`ReadoutModule`). This part of the UI isn't renderable in the environment it was built in, so it hasn't
+been visually proof-read the way the generated audio has - flag anything that looks off once you see it.
+
+## Vehicle: Car or Bike
+Settings tab > VEHICLE. Car uses the Belgian speed limits (0-120 km/h); Bike uses 0-25 km/h, the EU
+e-bike/pedelec assist cutoff. Every genre's buildup is defined once as six abstract tiers ("melody
+only" / "+bass" / etc.) and [domain/VehicleMode] just maps those tiers onto a different real speed
+scale - so switching modes needs no new audio and keeps the exact same buildup shape, just scaled to
+realistic speeds for whichever you're on. Pro Settings buildup edits and the simulator's speed presets
+both follow the active vehicle automatically.
 
 ## Genres
 Settings tab > GENRE. Each has its own tempo, keys and buildup curve (see `domain/Genres.kt`):
@@ -30,15 +47,12 @@ Settings tab:
   hear it; nothing is written to disk until Save. "Reset to default" discards every edit for that genre.
 
 ## What changes the chords
-- **Crossing a speed-limit zone** (e.g. leaving the 50 zone for the 70 zone) immediately cues a chord
-  change, landing on the next bar line.
-- **The same zone for 2-3 minutes** (randomised in that window, never a fixed timer) also cues one, so
-  a long steady cruise still evolves.
-- A 15 s cooldown stops two changes landing back to back. Always to a neighbouring key, never back to
-  the one just left.
+**Only one thing does: 2-3 minutes at a steady speed** (randomised in that window, never a fixed
+timer, and scaled to the vehicle - roughly +-1 km/h on a bike, +-6 km/h in a car). A 15 s cooldown
+stops two changes landing back to back. Always to a neighbouring key, never back to the one just left.
 
-Corners do **not** change the key - only the filter sweep below reacts to them, so a run of bends
-doesn't drag the chords along for the ride.
+Neither a speed-limit crossing nor a corner changes the key - only the filter sweep below reacts to
+corners, so bends and brief speed changes never drag the chords along for the ride.
 
 ## Tempo and the corner filter sweep
 Tempo is varispeed (all layers speed up/slow down together), kept within +-5 BPM of each genre's base
@@ -87,12 +101,12 @@ layers are currently audible ("Playing: Bass, Hats, Melody") for screens or read
 Custom actions: Auto key-changes toggle, Change key.
 
 ## Layout
-- `domain/` pure Kotlin: `DrivingStateAnalyzer`, `Genres`/`SoundProfile`, `SpeedLayers`/`SpeedZoneTracker`, `TurnFilterEnvelope`, `KeyDirector`, `TempoPlanner` (BPM lock), `MixRules`, `SongArc`, `VariantPlanner`
+- `domain/` pure Kotlin: `DrivingStateAnalyzer`, `Genres`/`SoundProfile`, `SpeedLayers`/`VehicleMode` (Car/Bike), `TurnFilterEnvelope`, `KeyDirector` (steady-speed only), `TempoPlanner` (BPM lock), `MixRules`, `SongArc`, `VariantPlanner`
 - `audio/MixerCore` pure-JVM mixer (shared loop position, equal-power crossfades, varispeed, bar/loop-quantised swaps)
 - `audio/AdaptiveAudioEngine` AudioTrack thread; `AudioDecoder` / `PcmFormat` load and normalise any loop format
 - `data/` sensor + GPS fusion, `SoundtrackRepository` (loads any genre's stems), `SettingsStore` (genre/BPM-lock/Pro-layer persistence)
-- `service/` Media3 `MediaLibraryService`, `WaveformArt` (Android Auto equalizer artwork)
-- `ui/` Compose phone UI (Drive, Simulator, Keys, Settings) with per-genre accent theming and glass-styled components
+- `service/` Media3 `MediaLibraryService`, `WaveformArt` (Android Auto equalizer artwork, flat palette to match)
+- `ui/` Compose phone UI: 3 tabs (Drive, Simulator, Settings with a Keys/Pro Settings sub-switcher), `Theme.kt` + `TEComponents.kt` for the Teenage Engineering-inspired flat design system
 
 ## Known limits
 - Not tested on a device by the author; the offline tests cover the domain logic and mixer only.

@@ -4,31 +4,33 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /**
- * Decides WHEN the soundtrack modulates to a neighbouring key:
- *  - STEADY: speed has stayed within +-[Config.steadyBandKmh] for 2-3 minutes (randomised so it
- *    never feels like a fixed timer)
- *  - ZONE: crossing a Belgian speed-limit boundary (e.g. leaving the 50 zone for the 70 zone)
- * A cooldown stops back-to-back changes. The next key is always a harmonic neighbour and never the one
- * we just left (when avoidable), so the journey wanders instead of ping-ponging.
+ * Decides WHEN the soundtrack modulates to a neighbouring key: ONLY when speed has stayed within
+ * +-[Config.steadyBandKmh] for 2-3 minutes (randomised in that window so it never feels like a fixed
+ * timer). Nothing else changes the key - not a speed-limit crossing, not a corner - so the chords
+ * only move when you've genuinely settled into a cruise.
  *
- * Corners do NOT change the key - only the instant filter sweep in [TurnFilterEnvelope] reacts to
- * them, so a run of bends doesn't drag the chords along for the ride.
+ * The steady band/minimum scale with [VehicleMode.topSpeedKmh], so "settled into a cruise" means the
+ * same relative thing on a 0-25 km/h bike ride as on a 0-120 km/h car trip.
+ *
+ * Corners do NOT change the key - only the instant filter sweep in [TurnFilterEnvelope] reacts to them.
  */
 class KeyDirector(
     private val rng: Random = Random(7),
-    private val cfg: Config = Config()
+    mode: VehicleMode = VehicleMode.CAR
 ) {
     data class Config(
         /** "Same speed for 2-3 minutes" chord change: randomised in this range so it never feels robotic. */
         val steadyMsMin: Long = 120_000L,
         val steadyMsMax: Long = 180_000L,
-        val steadyBandKmh: Float = 6f,
-        val minSteadyKmh: Float = 20f,
+        val steadyBandKmh: Float,
+        val minSteadyKmh: Float,
         val cooldownMs: Long = 15_000L
     )
 
-    enum class Reason { STEADY, ZONE, MANUAL }
+    enum class Reason { STEADY, MANUAL }
     data class Change(val key: MusicKey, val reason: Reason)
+
+    private var cfg: Config = configFor(mode)
 
     var key: MusicKey = MusicKey.A_MINOR
         private set
@@ -41,20 +43,32 @@ class KeyDirector(
     private var anchorSpeed = 0f
     private var steadyStart = -1L
     private var steadyTargetMs = cfg.steadyMsMin
-    private val zoneTracker = SpeedZoneTracker()
+
+    private companion object {
+        // A car's thresholds (20 km/h minimum, +-6 km/h band) were tuned against its 120 km/h top
+        // speed; scale them the same way for any other vehicle so "settled into a cruise" stays
+        // proportionate - e.g. a 0-25 km/h bike gets a ~4 km/h minimum and a ~1 km/h band.
+        fun configFor(mode: VehicleMode): Config {
+            val scale = mode.topSpeedKmh / VehicleMode.CAR.topSpeedKmh
+            return Config(steadyBandKmh = 6f * scale, minSteadyKmh = 20f * scale)
+        }
+    }
 
     fun reset() {
         steadyStart = -1L
         steadyMs = 0L
         steadyTargetMs = randomSteadyTarget()
-        zoneTracker.reset()
+    }
+
+    /** Call when the vehicle mode changes (Car/Bike); re-scales the steady thresholds. */
+    fun setVehicleMode(mode: VehicleMode) {
+        cfg = configFor(mode)
     }
 
     private fun randomSteadyTarget(): Long =
         cfg.steadyMsMin + (rng.nextFloat() * (cfg.steadyMsMax - cfg.steadyMsMin)).toLong()
 
     fun update(t: Telemetry, nowMs: Long): Change? {
-        // --- steady-speed detection (corners no longer affect this: they only drive the filter sweep) ---
         val moving = t.speedKmh >= cfg.minSteadyKmh
         if (!moving || steadyStart < 0 || abs(t.speedKmh - anchorSpeed) > cfg.steadyBandKmh) {
             anchorSpeed = t.speedKmh
@@ -62,15 +76,7 @@ class KeyDirector(
         }
         steadyMs = if (moving) nowMs - steadyStart else 0L
 
-        // Crossing a speed-limit zone (e.g. leaving the 50 zone for the 70 zone) is a cue to vary the chords.
-        val zoneChanged = zoneTracker.update(t.speedKmh)
-
         val cooled = nowMs - lastChangeAt >= cfg.cooldownMs
-        if (cooled && zoneChanged) {
-            steadyStart = nowMs
-            steadyTargetMs = randomSteadyTarget()
-            return switchKey(nowMs, Reason.ZONE)
-        }
         if (cooled && moving && steadyMs >= steadyTargetMs) {
             steadyStart = nowMs
             steadyTargetMs = randomSteadyTarget()
