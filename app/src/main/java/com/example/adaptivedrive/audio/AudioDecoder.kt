@@ -7,18 +7,30 @@ import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.SystemClock
+import java.io.File
 import java.nio.ByteOrder
 
 /**
- * Decodes an asset to PCM. WAV is parsed directly; OGG/FLAC/MP3/M4A go through Android's MediaCodec,
- * so your own exports (Maschine, any DAW) work without conversion.
+ * Decodes audio to PCM, from an asset, an arbitrary file, or raw bytes. WAV is parsed directly;
+ * OGG/FLAC/MP3/M4A go through Android's MediaCodec, so your own exports (Maschine, any DAW) work
+ * without conversion.
  */
 object AudioDecoder {
 
     fun decode(context: Context, assetPath: String): Pcm {
         val bytes = context.assets.open(assetPath).use { it.readBytes() }
-        return if (assetPath.endsWith(".wav", ignoreCase = true)) WavDecoder.decode(bytes) else decodeCompressed(bytes)
+        return decodeBytes(bytes, assetPath.substringAfterLast('.', ""))
     }
+
+    /** Decodes a file previously imported into app storage (see StemImporter/CustomSoundtrackStore). */
+    fun decodeFile(file: File): Pcm {
+        val bytes = file.readBytes()
+        return decodeBytes(bytes, file.extension)
+    }
+
+    /** Decodes raw bytes given the file extension (without the dot) that names their format. */
+    fun decodeBytes(bytes: ByteArray, extension: String): Pcm =
+        if (extension.equals("wav", ignoreCase = true)) WavDecoder.decode(bytes) else decodeCompressed(bytes)
 
     private class BytesDataSource(private val bytes: ByteArray) : MediaDataSource() {
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {

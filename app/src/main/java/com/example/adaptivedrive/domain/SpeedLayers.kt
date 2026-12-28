@@ -46,6 +46,9 @@ class SpeedLayers(
     /** The six anchor-indexed values for one layer, for the Pro Settings sliders. */
     fun anchorsFor(slot: StemSlot): FloatArray = table.getValue(slot).copyOf()
 
+    /** The six anchor-indexed cutoff values, for persisting/restoring a custom genre. */
+    fun cutoffAnchors(): FloatArray = cutoffHz.copyOf()
+
     /** A copy of this table with one slot's values replaced (used when the person edits a slider). */
     fun withSlot(slot: StemSlot, anchors: FloatArray): SpeedLayers {
         val copy = HashMap(table)

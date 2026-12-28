@@ -2,6 +2,7 @@ package com.example.adaptivedrive.ui
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.session.MediaController
@@ -56,6 +57,13 @@ class MainViewModel @Inject constructor(
     fun previewLayerAnchors(slot: StemSlot, anchors: FloatArray) = adaptive.previewLayerAnchors(slot, anchors)
     fun saveLayerEdits() = adaptive.saveLayerEdits()
     fun resetLayers() = adaptive.resetLayers()
+
+    // ---- your own sounds ----
+    fun createCustomGenre(name: String, bpm: Float): SoundProfile = adaptive.createCustomGenre(name, bpm)
+    fun deleteCustomGenre(id: String) = adaptive.deleteCustomGenre(id)
+    fun hasOverride(key: MusicKey?, slot: StemSlot, variant: Int): Boolean = adaptive.hasOverride(key, slot, variant)
+    fun importStem(uri: Uri, key: MusicKey?, slot: StemSlot, variant: Int) = adaptive.importStem(uri, key, slot, variant)
+    fun revertStem(key: MusicKey?, slot: StemSlot, variant: Int) = adaptive.revertStem(key, slot, variant)
 
     override fun onCleared() {
         MediaController.releaseFuture(controllerFuture)

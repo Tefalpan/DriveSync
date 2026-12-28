@@ -63,6 +63,29 @@ Any real corner opens an instant high-pass filter sweep on the whole mix: bass d
 turns thin/airy through the corner, then returns as you straighten out. Reacts in about 0.1 s, releases
 over half a second. It never changes the key (see above).
 
+## Your own sounds, in the app - no rebuild needed
+Settings > Sounds (inside the Keys/Pro Settings sub-switcher). Two things this does:
+
+- **Swap a stem in any built-in genre.** Pick a key (or Drums) and a layer, tap Import, choose a file.
+  It's used instead of the bundled one immediately - no rebuild, no new APK. Tap Revert to go back to
+  the bundled default.
+- **Build your own genre from scratch.** Settings > "+ New genre": name it and set its tempo, and the
+  app works out the exact loop length (4 bars at that BPM) for you to render in Maschine (or anything
+  else). It starts with Chill House's buildup shape as an editable template (tune it in Pro Settings).
+  A key only becomes playable once every layer for it has been imported - the key picker shows a check
+  mark next to each key that's complete, and the app only modulates between complete keys.
+
+Every import is checked against the exact length its slot needs (within ~15 ms, since even a tiny
+mismatch causes an audible click or drift on every loop). A mismatch is rejected outright with the
+expected vs. actual length and the bar count, rather than silently stretched or trimmed - re-render and
+try again. Imported files live in the app's own private storage, so they're there next launch and
+survive app updates (uninstalling the app does remove them, same as any app's private data).
+
+What this does NOT do: read a Maschine project file directly (Native Instruments doesn't publish that
+format for third parties) or watch a synced folder automatically - you export from Maschine as usual,
+then import that export through the Sounds screen. If that one-tap-per-file step becomes real friction
+in practice, a watched-folder mode could be added on top of this same storage layer later.
+
 ## Using your own loops (e.g. from Maschine 2)
 The engine plays ONE shared 4-bar loop position, so every file must have exactly the same musical length.
 
@@ -91,23 +114,3 @@ Other genres later (dreamsynth, synthwave, drum & bass, rock/metal): duplicate t
 under a new `Soundtrack.ID`, give it its own `SpeedLayers` gain table (a slower genre might want drums
 to arrive later, a faster one might want them from 50 km/h) and its own `MusicKey` neighbour graph.
 
-## Android Auto (debug builds)
-Android Auto > tap *Version* 10 times > Developer settings > enable **Unknown sources**. Grant Location and
-Notifications on the phone first. Android Auto draws its own media screen - apps can't replace that template -
-but it does show whatever artwork the session provides prominently, so the "waveform" is a live equalizer
-bitmap (one bar per layer, colored in the genre's accent, see `service/WaveformArt.kt`) refreshed every
-400 ms while playing. Title/artist show genre + key + driving style; the album-title line spells out which
-layers are currently audible ("Playing: Bass, Hats, Melody") for screens or readers that skip artwork.
-Custom actions: Auto key-changes toggle, Change key.
-
-## Layout
-- `domain/` pure Kotlin: `DrivingStateAnalyzer`, `Genres`/`SoundProfile`, `SpeedLayers`/`VehicleMode` (Car/Bike), `TurnFilterEnvelope`, `KeyDirector` (steady-speed only), `TempoPlanner` (BPM lock), `MixRules`, `SongArc`, `VariantPlanner`
-- `audio/MixerCore` pure-JVM mixer (shared loop position, equal-power crossfades, varispeed, bar/loop-quantised swaps)
-- `audio/AdaptiveAudioEngine` AudioTrack thread; `AudioDecoder` / `PcmFormat` load and normalise any loop format
-- `data/` sensor + GPS fusion, `SoundtrackRepository` (loads any genre's stems), `SettingsStore` (genre/BPM-lock/Pro-layer persistence)
-- `service/` Media3 `MediaLibraryService`, `WaveformArt` (Android Auto equalizer artwork, flat palette to match)
-- `ui/` Compose phone UI: 3 tabs (Drive, Simulator, Settings with a Keys/Pro Settings sub-switcher), `Theme.kt` + `TEComponents.kt` for the Teenage Engineering-inspired flat design system
-
-## Known limits
-- Not tested on a device by the author; the offline tests cover the domain logic and mixer only.
-- Android 14+: GPS in the background needs location permission granted while the app is in the foreground.

@@ -1,5 +1,7 @@
 package com.example.adaptivedrive.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -18,15 +21,18 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -36,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.adaptivedrive.AdaptiveUiState
 import com.example.adaptivedrive.SimulatorState
@@ -306,6 +313,18 @@ private fun SettingsScreen(ui: AdaptiveUiState, vm: MainViewModel) {
             }
         }
 
+        var showCreateDialog by remember { mutableStateOf(false) }
+        OutlineButton("+ New genre", { showCreateDialog = true }, Modifier.fillMaxWidth())
+        if (showCreateDialog) {
+            CreateGenreDialog(
+                onDismiss = { showCreateDialog = false },
+                onCreate = { name, bpm -> vm.createCustomGenre(name, bpm); showCreateDialog = false }
+            )
+        }
+        if (ui.isCustomGenre) {
+            OutlineButton("Delete ${ui.genre.label}", { vm.deleteCustomGenre(ui.genre.id) }, Modifier.fillMaxWidth())
+        }
+
         Divider(Modifier.padding(vertical = 2.dp), color = OutlineDim)
 
         SectionLabel("Tempo")
@@ -337,10 +356,60 @@ private fun SettingsScreen(ui: AdaptiveUiState, vm: MainViewModel) {
         Divider(Modifier.padding(vertical = 2.dp), color = OutlineDim)
 
         var section by rememberSaveable { mutableIntStateOf(0) }
-        SegmentedControl(listOf("Keys", "Pro settings"), section, { section = it }, Modifier.fillMaxWidth())
-        if (section == 0) KeysSection(ui, vm) else ProSettingsSection(ui, vm)
+        SegmentedControl(listOf("Keys", "Pro settings", "Sounds"), section, { section = it }, Modifier.fillMaxWidth())
+        when (section) {
+            0 -> KeysSection(ui, vm)
+            1 -> ProSettingsSection(ui, vm)
+            else -> SoundsSection(ui, vm)
+        }
     }
 }
+
+@Composable
+private fun CreateGenreDialog(onDismiss: () -> Unit, onCreate: (String, Float) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var bpmText by remember { mutableStateOf("120") }
+    Dialog(onDismissRequest = onDismiss) {
+        Module(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("New genre", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Name it and set its tempo. You'll then import stems for it in Sounds - the app " +
+                        "works out the exact length to render in Maschine.",
+                    fontSize = 12.sp, color = dim
+                )
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, label = { Text("Name") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), colors = flatTextFieldColors()
+                )
+                OutlinedTextField(
+                    value = bpmText, onValueChange = { bpmText = it.filter { c -> c.isDigit() } },
+                    label = { Text("BPM") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    colors = flatTextFieldColors()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlineButton("Cancel", onDismiss, Modifier.weight(1f))
+                    AccentButton(
+                        "Create", {
+                            val bpm = bpmText.toFloatOrNull() ?: 120f
+                            onCreate(name, bpm)
+                        },
+                        Modifier.weight(1f), enabled = name.isNotBlank() && (bpmText.toFloatOrNull() ?: 0f) > 0f
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun flatTextFieldColors() = TextFieldDefaults.colors(
+    focusedContainerColor = ModuleSurfaceRaised, unfocusedContainerColor = ModuleSurface,
+    focusedIndicatorColor = MaterialTheme.colorScheme.primary, unfocusedIndicatorColor = OutlineDim,
+    focusedTextColor = Cream, unfocusedTextColor = Cream,
+    focusedLabelColor = MaterialTheme.colorScheme.primary, unfocusedLabelColor = dim,
+    cursorColor = MaterialTheme.colorScheme.primary
+)
 
 @Composable
 private fun KeysSection(ui: AdaptiveUiState, vm: MainViewModel) {
@@ -391,6 +460,71 @@ private fun ProSettingsSection(ui: AdaptiveUiState, vm: MainViewModel) {
         }
         if (ui.hasUnsavedLayerEdits) {
             Text("Unsaved buildup changes for ${ui.genre.label}.", fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary)
+        }
+    }
+}
+
+@Composable
+private fun SoundsSection(ui: AdaptiveUiState, vm: MainViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            if (ui.isCustomGenre)
+                "Import every layer for a key before it becomes playable. A tick below means that key is complete."
+            else
+                "Replace any layer with your own file; revert to bring back the bundled default.",
+            fontSize = 12.sp, color = dim
+        )
+        var selectedKey by remember(ui.genre.id) { mutableStateOf<MusicKey?>(MusicKey.A_MINOR) }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            MusicKey.values().forEach { key ->
+                val ready = key in ui.readyKeys
+                Chip(
+                    key.label.substringBefore(" ") + (if (ready) " \u2713" else ""),
+                    selected = selectedKey == key, onClick = { selectedKey = key }, modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Chip("Drums", selected = selectedKey == null, onClick = { selectedKey = null }, modifier = Modifier.width(90.dp))
+
+        val slots = StemSlot.values().filter { it.keyed == (selectedKey != null) }
+        Module(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                slots.forEach { slot ->
+                    Text(slot.label, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    for (v in 0 until slot.variants) {
+                        SoundRow(vm, selectedKey, slot, v, ui.genre.label, ui.isCustomGenre)
+                    }
+                }
+            }
+        }
+        ui.note?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.secondary) }
+    }
+}
+
+@Composable
+private fun SoundRow(vm: MainViewModel, key: MusicKey?, slot: StemSlot, variant: Int, genreLabel: String, isCustomGenre: Boolean) {
+    var overridden by remember(key, slot, variant) { mutableStateOf(vm.hasOverride(key, slot, variant)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            vm.importStem(uri, key, slot, variant)
+            overridden = true
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Variant ${variant + 1}", fontSize = 13.sp)
+            Text(
+                when {
+                    overridden -> "Custom file"
+                    isCustomGenre -> "Missing - not playable yet"
+                    else -> "Default ($genreLabel)"
+                },
+                fontSize = 11.sp, color = dim
+            )
+        }
+        OutlineButton("Import", { launcher.launch(arrayOf("audio/*")) }, Modifier.width(90.dp))
+        if (overridden) {
+            OutlineButton("Revert", { vm.revertStem(key, slot, variant); overridden = false }, Modifier.width(90.dp))
         }
     }
 }

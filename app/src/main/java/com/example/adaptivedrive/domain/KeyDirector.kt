@@ -38,6 +38,14 @@ class KeyDirector(
     var steadyMs: Long = 0L
         private set
 
+    /** Keys this genre is actually able to play right now (a custom genre may have gaps). */
+    private var allowedKeys: Set<MusicKey> = MusicKey.values().toSet()
+
+    /** Restricts modulation to only the keys that are fully playable (see SoundtrackRepository.readyKeys). */
+    fun setAllowedKeys(keys: Set<MusicKey>) {
+        allowedKeys = keys
+    }
+
     private var previousKey: MusicKey? = null
     private var lastChangeAt = -1_000_000L
     private var anchorSpeed = 0f
@@ -85,8 +93,8 @@ class KeyDirector(
         return null
     }
 
-    /** Immediate change (button / simulator); ignores the cooldown. */
-    fun advance(nowMs: Long): Change = switchKey(nowMs, Reason.MANUAL)
+    /** Immediate change (button / simulator); ignores the cooldown. Null if fewer than 2 keys are playable. */
+    fun advance(nowMs: Long): Change? = switchKey(nowMs, Reason.MANUAL)
 
     fun jumpTo(target: MusicKey, nowMs: Long) {
         if (target != key) previousKey = key
@@ -94,9 +102,12 @@ class KeyDirector(
         lastChangeAt = nowMs
     }
 
-    private fun switchKey(nowMs: Long, reason: Reason): Change {
-        val options = key.neighbors.filter { it != previousKey }.ifEmpty { key.neighbors }
-        val next = options[rng.nextInt(options.size)]
+    private fun switchKey(nowMs: Long, reason: Reason): Change? {
+        val neighborOptions = key.neighbors.filter { it in allowedKeys }
+        val candidates = neighborOptions.filter { it != previousKey }.ifEmpty { neighborOptions }
+            .ifEmpty { allowedKeys.filter { it != key } } // no playable neighbour: pick any other playable key instead
+        if (candidates.isEmpty()) return null // this genre only has one (or zero) playable keys right now
+        val next = candidates[rng.nextInt(candidates.size)]
         previousKey = key
         key = next
         lastChangeAt = nowMs

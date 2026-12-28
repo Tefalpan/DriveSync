@@ -6,11 +6,15 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.SystemClock
 import android.util.Log
+import android.net.Uri
 import com.example.adaptivedrive.audio.AdaptiveAudioEngine
 import com.example.adaptivedrive.audio.Quantize
+import com.example.adaptivedrive.data.CustomSoundtrackStore
 import com.example.adaptivedrive.data.SensorTelemetryProvider
 import com.example.adaptivedrive.data.SettingsStore
 import com.example.adaptivedrive.data.SoundtrackRepository
+import com.example.adaptivedrive.data.StemImporter
+import com.example.adaptivedrive.domain.Audio
 import com.example.adaptivedrive.domain.DrivingState
 import com.example.adaptivedrive.domain.DrivingStateAnalyzer
 import com.example.adaptivedrive.domain.Genres
@@ -93,6 +97,10 @@ data class AdaptiveUiState(
     // ---- genre + Pro Settings ----
     val genre: SoundProfile = Genres.DEFAULT,
     val availableGenres: List<SoundProfile> = Genres.ALL,
+    /** True if [genre] was created by the person (no bundled fallback audio - see readyKeys). */
+    val isCustomGenre: Boolean = false,
+    /** Keys that are actually playable right now for [genre] (see SoundtrackRepository.readyKeys). */
+    val readyKeys: Set<MusicKey> = MusicKey.values().toSet(),
     val vehicleMode: VehicleMode = VehicleMode.CAR,
     val availableVehicleModes: List<VehicleMode> = VehicleMode.ALL,
     val bpmLockEnabled: Boolean = false,
@@ -114,7 +122,9 @@ class AdaptiveController @Inject constructor(
     private val sensors: SensorTelemetryProvider,
     private val engine: AdaptiveAudioEngine,
     private val soundtrack: SoundtrackRepository,
-    private val settings: SettingsStore
+    private val settings: SettingsStore,
+    private val customStore: CustomSoundtrackStore,
+    private val stemImporter: StemImporter
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val analyzer = DrivingStateAnalyzer()
@@ -124,13 +134,18 @@ class AdaptiveController @Inject constructor(
     private val turnFilter = TurnFilterEnvelope()
     private val variants = VariantPlanner()
 
-    @Volatile private var activeGenre: SoundProfile = Genres.byId(settings.selectedGenreId)
+    private fun allGenres(): List<SoundProfile> = Genres.ALL + customStore.listCustomGenres()
+
+    @Volatile private var activeGenre: SoundProfile = allGenres().firstOrNull { it.id == settings.selectedGenreId } ?: Genres.DEFAULT
     @Volatile private var activeLayers: SpeedLayers = loadLayers(activeGenre, activeMode)
 
     private val _ui = MutableStateFlow(
         AdaptiveUiState(
             locationGranted = sensors.hasLocationPermission(),
             genre = activeGenre,
+            availableGenres = allGenres(),
+            isCustomGenre = customStore.isCustom(activeGenre.id),
+            readyKeys = soundtrack.readyKeys(activeGenre),
             bpm = activeGenre.baseBpm,
             bpmLockEnabled = settings.bpmLockEnabled(activeGenre.id),
             bpmLockValue = settings.bpmLockValue(activeGenre.id, activeGenre.baseBpm),
@@ -142,6 +157,8 @@ class AdaptiveController @Inject constructor(
 
     init {
         if (_ui.value.bpmLockEnabled) tempo.lockedBpm = _ui.value.bpmLockValue
+        keyDirector.setAllowedKeys(_ui.value.readyKeys)
+        keyDirector.jumpTo(_ui.value.readyKeys.firstOrNull() ?: MusicKey.A_MINOR, SystemClock.elapsedRealtime())
         engine.configureProfile(activeGenre)
     }
 
@@ -152,7 +169,7 @@ class AdaptiveController @Inject constructor(
 
     // What the engine has been told to play (so only differences get loaded / swapped).
     private val selectionMutex = Mutex()
-    @Volatile private var desiredKey: MusicKey = keyDirector.key
+    @Volatile private var desiredKey: MusicKey = _ui.value.readyKeys.firstOrNull() ?: keyDirector.key
     @Volatile private var desiredVariants: Map<StemSlot, Int> = variants.snapshot()
     private val queued = HashMap<StemSlot, Pair<MusicKey?, Int>>()
 
@@ -245,7 +262,11 @@ class AdaptiveController @Inject constructor(
     /** "Change vibe": modulate to a neighbouring key right now (lands on the next bar line). */
     fun nextVibe() {
         val change = keyDirector.advance(SystemClock.elapsedRealtime())
-        requestKey(change.key, "manual")
+        if (change != null) {
+            requestKey(change.key, "manual")
+        } else {
+            _ui.update { it.copy(note = "Only one key has stems imported for this genre - add another to change keys.") }
+        }
     }
 
     /** Jump to a specific key and lock it. */
@@ -264,7 +285,9 @@ class AdaptiveController @Inject constructor(
         tempo.setProfile(profile)
         tempo.lockedBpm = if (settings.bpmLockEnabled(profile.id)) settings.bpmLockValue(profile.id, profile.baseBpm) else null
         queued.clear()
-        desiredKey = MusicKey.A_MINOR
+        val ready = soundtrack.readyKeys(profile)
+        keyDirector.setAllowedKeys(ready)
+        desiredKey = ready.firstOrNull() ?: MusicKey.A_MINOR
         keyDirector.jumpTo(desiredKey, SystemClock.elapsedRealtime())
         desiredVariants = variants.snapshot()
         lastLoop = -1
@@ -272,6 +295,8 @@ class AdaptiveController @Inject constructor(
         _ui.update {
             it.copy(
                 genre = profile,
+                isCustomGenre = customStore.isCustom(profile.id),
+                readyKeys = ready,
                 key = desiredKey,
                 bpm = profile.baseBpm,
                 bpmLockEnabled = tempo.lockedBpm != null,
@@ -280,7 +305,7 @@ class AdaptiveController @Inject constructor(
                 hasUnsavedLayerEdits = false
             )
         }
-        if (_ui.value.isPlaying) scheduleSelection(Quantize.NOW, 1.0f)
+        if (_ui.value.isPlaying && ready.isNotEmpty()) scheduleSelection(Quantize.NOW, 1.0f)
     }
 
     /**
@@ -302,6 +327,87 @@ class AdaptiveController @Inject constructor(
                 hasUnsavedLayerEdits = false
             )
         }
+    }
+
+    private val customAccents = listOf(
+        0xFF60A5FAL to 0xFFF472B6L, 0xFFA3E635L to 0xFFFB923CL, 0xFF2DD4BFL to 0xFFFACC15L,
+        0xFFC084FCL to 0xFF4ADE80L, 0xFFFB7185L to 0xFF38BDF8L
+    )
+
+    /**
+     * Creates a new genre from scratch: you supply the name and tempo, the app works out the exact
+     * loop length (4 bars) to render in Maschine, and starts it with Chill House's buildup shape as a
+     * template (tweak it in Pro Settings any time). It plays nothing until you import at least one
+     * key's full set of stems - see [importStem].
+     */
+    fun createCustomGenre(name: String, bpm: Float): SoundProfile {
+        val id = "custom_" + System.currentTimeMillis()
+        val clampedBpm = bpm.coerceIn(40f, 220f)
+        val beatsPerLoop = Audio.BARS * 4
+        val loopFrames = Math.round(Audio.SAMPLE_RATE * beatsPerLoop * 60.0 / clampedBpm).toInt()
+        val accents = customAccents[customStore.listCustomGenres().size % customAccents.size]
+        val profile = SoundProfile(
+            id = id, label = name.ifBlank { "My genre" },
+            blurb = "Your own genre - import stems below to bring it to life.",
+            baseBpm = clampedBpm, minBpm = clampedBpm - 5f, maxBpm = clampedBpm + 5f,
+            loopFrames = loopFrames, defaultLayers = Genres.CHILL_HOUSE.defaultLayers,
+            accentPrimary = accents.first, accentSecondary = accents.second
+        )
+        customStore.saveCustomGenre(profile)
+        _ui.update { it.copy(availableGenres = allGenres()) }
+        selectGenre(profile)
+        return profile
+    }
+
+    /** Deletes a genre you created (and every stem imported for it). Switches away first if it's active. */
+    fun deleteCustomGenre(id: String) {
+        if (activeGenre.id == id) selectGenre(Genres.DEFAULT)
+        customStore.deleteCustomGenre(id)
+        _ui.update { it.copy(availableGenres = allGenres()) }
+    }
+
+    /** True if this slot is currently playing an imported file rather than the genre's bundled default. */
+    fun hasOverride(key: MusicKey?, slot: StemSlot, variant: Int): Boolean =
+        customStore.hasFile(activeGenre.id, key, slot, variant)
+
+    /**
+     * Imports a picked file into this slot of the ACTIVE genre. Rejects it (with an explanation,
+     * surfaced via the UI's `note`) if its rendered length doesn't match this genre's loop length.
+     */
+    fun importStem(uri: Uri, key: MusicKey?, slot: StemSlot, variant: Int) {
+        val profile = activeGenre
+        scope.launch {
+            when (val result = stemImporter.import(uri, profile.id, key, slot, variant, profile.loopFrames)) {
+                is StemImporter.Result.Rejected -> _ui.update { it.copy(note = result.reason) }
+                StemImporter.Result.Success -> {
+                    soundtrack.invalidate(profile, slot, key ?: MusicKey.A_MINOR, variant)
+                    onStemsChanged(profile)
+                    _ui.update { it.copy(note = "Imported.") }
+                }
+            }
+        }
+    }
+
+    /** Removes an imported override, falling back to the genre's bundled default (if it has one). */
+    fun revertStem(key: MusicKey?, slot: StemSlot, variant: Int) {
+        val profile = activeGenre
+        customStore.deleteFile(profile.id, key, slot, variant)
+        soundtrack.invalidate(profile, slot, key ?: MusicKey.A_MINOR, variant)
+        onStemsChanged(profile)
+    }
+
+    /** After an import/revert: refresh which keys are playable and recover if the current key dropped out. */
+    private fun onStemsChanged(profile: SoundProfile) {
+        if (profile.id != activeGenre.id) return
+        val ready = soundtrack.readyKeys(profile)
+        keyDirector.setAllowedKeys(ready)
+        _ui.update { it.copy(readyKeys = ready) }
+        if (desiredKey !in ready && ready.isNotEmpty()) {
+            desiredKey = ready.first()
+            keyDirector.jumpTo(desiredKey, SystemClock.elapsedRealtime())
+            _ui.update { it.copy(key = desiredKey) }
+        }
+        if (_ui.value.isPlaying && ready.isNotEmpty()) scheduleSelection(Quantize.NOW, 1.0f)
     }
 
     /** Pro Settings: lock the tempo to a fixed value (so BPM never deforms the tone), or unlock it. */
@@ -404,11 +510,15 @@ class AdaptiveController @Inject constructor(
         job = scope.launch {
             sensors.start()
             engine.start()
-            try {
-                applySelection(Quantize.NOW, 1.2f)
-            } catch (e: Exception) {
-                Log.e("AdaptiveController", "initial load failed", e)
-                _ui.update { it.copy(note = "Could not load audio: ${e.message}") }
+            if (_ui.value.readyKeys.isEmpty()) {
+                _ui.update { it.copy(note = "No stems imported yet for ${activeGenre.label} - import a full key's worth in Settings to hear it.") }
+            } else {
+                try {
+                    applySelection(Quantize.NOW, 1.2f)
+                } catch (e: Exception) {
+                    Log.e("AdaptiveController", "initial load failed", e)
+                    _ui.update { it.copy(note = "Could not load audio: ${e.message}") }
+                }
             }
             try {
                 while (isActive) {
@@ -455,7 +565,7 @@ class AdaptiveController @Inject constructor(
         if (loops != lastLoop) {
             lastLoop = loops
             desiredVariants = variants.next(SongArc.sectionAt(loops + 1))
-            scheduleSelection(Quantize.LOOP, 0.35f)
+            if (st.readyKeys.isNotEmpty()) scheduleSelection(Quantize.LOOP, 0.35f)
         }
         val section = SongArc.sectionAt(loops)
 
